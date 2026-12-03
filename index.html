@@ -591,7 +591,7 @@ table{
   <option>Caesars</option>
 </select>
 
-<div class="row">
+<div hidden aria-hidden="true" style="display:none"><div class="row">
 
   <div>
     <label>Bankroll</label>
@@ -694,6 +694,7 @@ table{
   Research evidence is not itself a guarantee or prediction.
 </div>
 
+</div>
 </aside>
 
 
@@ -792,6 +793,85 @@ table{
 
 
 <!-- =====================================================
+     PARLAYS
+===================================================== -->
+
+<div class="section">
+
+<div class="section-head">
+
+<div>
+  <div class="eyebrow">02 / Construction</div>
+  <h2>Parlay Builder</h2>
+</div>
+
+<span class="muted">
+  Research-assisted combinations
+</span>
+
+</div>
+
+<div class="card" style="margin-bottom:14px">
+  <div class="eyebrow">Research-ranked suggestions</div>
+  <p class="sub">Group qualifying player props by historical evidence strength, without fixed leg counts. These are not calibrated probabilities or sportsbook quotes. Same-player combinations are excluded; other correlations remain unmodeled.</p>
+  <button class="btn" onclick="loadProps(selectedEventId)">Load player props</button>
+  <button class="btn primary" id="researchParlayButton" onclick="researchParlays()">Build research-ranked parlays</button>
+  <div id="researchParlayResults" style="margin-top:12px" aria-live="polite">Load a game's player prop markets, then click to analyze.</div>
+</div>
+
+
+</div>
+
+
+<!-- =====================================================
+     CANDIDATES
+===================================================== -->
+
+<div class="section">
+
+<div class="section-head">
+
+<div>
+  <div class="eyebrow">03 / Candidate Discovery</div>
+  <h2>Bet Candidates</h2>
+</div>
+
+<div
+  class="filters"
+  id="filters"
+></div>
+
+</div>
+
+<div class="card table-wrap">
+
+<table class="table">
+
+<thead>
+
+<tr>
+<th></th>
+<th>Bet</th>
+<th>Book</th>
+<th>Odds</th>
+<th>Implied</th>
+<th>Research</th>
+<th>Edge</th>
+<th>Confidence</th>
+<th>Risk</th>
+</tr>
+
+</thead>
+
+<tbody id="betBody"></tbody>
+
+</table>
+
+</div>
+</div>
+
+
+<!-- =====================================================
      RESEARCH
 ===================================================== -->
 
@@ -800,7 +880,7 @@ table{
 <div class="section-head">
 
 <div>
-  <div class="eyebrow">02 / Current Intelligence</div>
+  <div class="eyebrow">04 / Current Intelligence</div>
   <h2>Game Research</h2>
 </div>
 
@@ -953,7 +1033,7 @@ table{
 <div class="section-head">
 
 <div>
-  <div class="eyebrow">03 / Environment</div>
+  <div class="eyebrow">05 / Environment</div>
   <h2>Weather & Conditions</h2>
 </div>
 
@@ -1007,88 +1087,7 @@ table{
 </div>
 
 
-<!-- =====================================================
-     CANDIDATES
-===================================================== -->
-
-<div class="section">
-
-<div class="section-head">
-
-<div>
-  <div class="eyebrow">04 / Candidate Discovery</div>
-  <h2>Bet Candidates</h2>
-</div>
-
-<div
-  class="filters"
-  id="filters"
-></div>
-
-</div>
-
-<div class="card table-wrap">
-
-<table class="table">
-
-<thead>
-
-<tr>
-<th></th>
-<th>Bet</th>
-<th>Book</th>
-<th>Odds</th>
-<th>Implied</th>
-<th>Research</th>
-<th>Edge</th>
-<th>Confidence</th>
-<th>Risk</th>
-</tr>
-
-</thead>
-
-<tbody id="betBody"></tbody>
-
-</table>
-
-</div>
-</div>
-
-
-<!-- =====================================================
-     PARLAYS
-===================================================== -->
-
-<div class="section">
-
-<div class="section-head">
-
-<div>
-  <div class="eyebrow">05 / Construction</div>
-  <h2>Parlay Builder</h2>
-</div>
-
-<span class="muted">
-  Research-assisted combinations
-</span>
-
-</div>
-
-<div class="card" style="margin-bottom:14px">
-  <div class="eyebrow">Research-ranked suggestions</div>
-  <p class="sub">Group qualifying player props by historical evidence strength, without fixed leg counts. These are not calibrated probabilities or sportsbook quotes. Same-player combinations are excluded; other correlations remain unmodeled.</p>
-  <button class="btn" id="researchParlayButton" onclick="researchParlays()">Build research-ranked parlays</button>
-  <div id="researchParlayResults" style="margin-top:12px" aria-live="polite">Load a game's player prop markets, then click to analyze.</div>
-</div>
-<div
-  class="parlays"
-  id="parlays"
-></div>
-
-</div>
-
-
-<!-- =====================================================
+<div hidden style="display:none"><!-- =====================================================
      CONTROLS
 ===================================================== -->
 
@@ -1266,6 +1265,7 @@ MONITOR
 
 </div>
 
+</div>
 </main>
 
 </div>
@@ -3360,205 +3360,7 @@ async function researchParlays(){
   }
 }
 
-function renderParlays(){
-
-  const candidates =
-    visibleBets()
-      .filter(bet => activeBetTypes().includes(bet.type))
-      .filter(bet => ["Player Prop","Spread","Moneyline","Total"].includes(bet.type))
-      .slice(
-        0,
-        Number(
-          document.getElementById(
-            "maxlegs"
-          ).value
-        ) || 8
-      );
-
-  const container =
-    document.getElementById(
-      "parlays"
-    );
-
-  if(!candidates.length){
-
-    container.innerHTML = `
-
-      <div class="card parlay">
-
-        <div class="eyebrow">
-          Parlay Builder
-        </div>
-
-        <h3>
-          Waiting for markets
-        </h3>
-
-        <p class="muted">
-          Load a game to begin building
-          combinations.
-        </p>
-
-      </div>
-
-    `;
-
-    return;
-
-  }
-
-  // Avoid opposite sides of the same market; these are illustrative, not quoted parlays.
-  const compatible=[];
-  const seen=new Set();
-  for(const bet of candidates){
-    const key=bet.marketKey+"|"+(bet.type==="Player Prop"?(bet.description||bet.name):"");
-    if(seen.has(key)) continue;
-    seen.add(key);compatible.push(bet);
-  }
-  const sets=[2,3,4].filter(n=>compatible.length>=n).map(n=>({name:n+" LEG",legs:compatible.slice(0,n)}));
-
-  container.innerHTML =
-    sets.map(
-      set => {
-
-        const p =
-          buildParlay(
-            set.legs
-          );
-
-        if(!p)
-          return "";
-
-        return `
-
-          <div class="card parlay">
-
-            <div class="eyebrow">
-              ${set.name}
-            </div>
-
-            <h3>
-              MARKET BASELINE
-            </h3>
-
-            <div class="legs">
-
-              ${p.legs.map(
-                (leg,index) => `
-
-                  <div class="leg">
-
-                    <span class="num">
-                      ${index+1}
-                    </span>
-
-                    <span>
-
-                      ${escapeHtml(
-                        leg.name
-                      )}
-
-                      <div class="sub">
-
-                        ${fmtOdds(
-                          leg.odds
-                        )}
-
-                        ·
-
-                        ${(
-                          leg.implied*100
-                        ).toFixed(1)}%
-                        implied
-
-                      </div>
-
-                    </span>
-
-                  </div>
-
-                `
-              ).join("")}
-
-            </div>
-
-            <div class="big">
-
-              ${(
-                p.probability*100
-              ).toFixed(1)}%
-
-              <span class="sub">
-                illustrative only; correlation and margin not removed
-              </span>
-
-            </div>
-
-            <div class="parlay-footer">
-
-              <div class="mini">
-
-                <small>
-                  INDEPENDENCE-ONLY (NOT A QUOTE)
-                </small>
-
-                <b>
-                  ${fmtOdds(p.odds)}
-                </b>
-
-              </div>
-
-              <div class="mini">
-
-                <small>
-                  RESEARCH
-                </small>
-
-                <b class="yellow">
-                  ACTIVE
-                </b>
-
-              </div>
-
-              <div class="mini">
-
-                <small>
-                  CORRELATION
-                </small>
-
-                <b>
-                  NOT MODELED
-                </b>
-
-              </div>
-
-              <div class="mini">
-
-                <small>
-                  STATUS
-                </small>
-
-                <b class="yellow">
-                  MODEL PENDING
-                </b>
-
-              </div>
-
-            </div>
-
-          </div>
-
-        `;
-
-      }
-    ).join("");
-
-}
-
-
-/* =========================================================
-   ALERTS
-========================================================= */
+function renderParlays(){ /* Market baseline suggestions intentionally removed. */ }
 
 function renderAlerts(){
 
