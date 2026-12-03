@@ -813,8 +813,11 @@ table{
 
 <div class="card" style="margin-bottom:14px">
   <div class="eyebrow">Research-ranked suggestions</div>
-  <p class="sub">Group qualifying player props by historical evidence strength, without fixed leg counts. These are not calibrated probabilities or sportsbook quotes. Same-player combinations are excluded; other correlations remain unmodeled.</p>
+  <p class="sub">Group qualifying player props by historical evidence strength, without fixed leg counts. These are not calibrated probabilities or sportsbook quotes. Same-player combinations are excluded and shared-game negative dependence is screened when enough observations exist.</p>
   <button class="btn" onclick="loadProps(selectedEventId)">Load player props</button>
+  <select id="alternatePropMarket" aria-label="Alternate prop market" style="max-width:240px"></select>
+  <button class="btn" onclick="loadAlternateProps()">Load alternate props</button>
+  <p class="sub">Alternate markets are optional: select one stat to save credits, or all supported stats. Each returned market may consume an Odds API credit.</p>
   <button class="btn primary" id="researchParlayButton" onclick="researchParlays()">Build research-ranked parlays</button>
   <div id="researchParlayResults" style="margin-top:12px" aria-live="polite">Load a game's player prop markets, then click to analyze.</div>
 </div>
@@ -959,6 +962,7 @@ table{
       <label style="flex:1;min-width:90px">Season ends <input id="nbaPlayerSeason" type="number" min="2003" max="2100" style="width:100%"></label>
       <label style="flex:1;min-width:100px">Prop line <input id="nbaPlayerLine" type="number" step="0.5" min="0" placeholder="Optional" style="width:100%"></label>
       <label style="flex:1;min-width:115px">Scenario minutes <input id="nbaScenarioMinutes" type="number" step="0.5" min="0.5" max="48" placeholder="Auto" style="width:100%"></label>
+      <label style="flex:1;min-width:100px">Opponent (optional) <input id="nbaPlayerOpponent" maxlength="5" placeholder="e.g. BOS" style="width:100%"></label>
       <button class="btn primary" onclick="loadNBAPlayerStats()">Research player</button>
     </div>
     <div id="nbaPlayerResult" style="margin-top:14px" aria-live="polite">Select NBA, then enter a player name to research.</div>
@@ -990,6 +994,7 @@ table{
           <option value="receiving_yards">Receiving yards</option>
           <option value="receptions">Receptions</option>
           <option value="rushing_yards">Rushing yards</option>
+          <option value="rushing_attempts">Rushing attempts</option>
           <option value="passing_yards">Passing yards</option>
           <option value="passing_tds">Passing TDs</option>
           <option value="rushing_tds">Rushing TDs</option>
@@ -1322,6 +1327,21 @@ const NBA_PROP_MARKETS = [
   "player_points_rebounds_assists"
 ];
 function propMarkets(){return currentSport()==="basketball_nba" ? NBA_PROP_MARKETS : NFL_PROP_MARKETS;}
+function alternateMarkets(){return propMarkets().filter(key=>key!=="player_anytime_td").map(key=>key+"_alternate");}
+function basePropMarket(key){return String(key).replace(/_alternate$/,"");}
+function renderAlternateMarkets(){
+  const select=document.getElementById("alternatePropMarket");
+  if(!select) return;
+  const keys=alternateMarkets();
+  if(select.dataset.sport===currentSport()) return;
+  select.dataset.sport=currentSport();
+  select.replaceChildren(...keys.map(key=>new Option(propMarketLabel(key),key)),new Option("All supported alternate stats","all"));
+}
+function loadAlternateProps(){
+  const key=document.getElementById("alternatePropMarket").value;
+  if(!key) return;
+  return loadProps(selectedEventId,key==="all"?alternateMarkets():[key]);
+}
 let events = [];
 let selectedEventId = null;
 
@@ -1718,70 +1738,43 @@ async function loadOdds(eventId){
    PROPS
 ========================================================= */
 
-async function loadProps(eventId){
-
-  if(!eventId)
-    return;
-
-  if(propsCache[eventId]){
-
-    updateQuota(
-      propsCache[eventId].quota
-    );
-
-    processProps(
-      propsCache[eventId].data
-    );
-
-    return;
-
-  }
-
+const propRequests=new Map();
+async function loadProps(eventId, alternate=null){
+  if(!eventId) return;
+  const sport=currentSport();
+  const requested=alternate||propMarkets();
+  const key=[sport,eventId,...requested.slice().sort()].join("|");
+  const current=()=>selectedEventId===eventId && currentSport()===sport;
+  const apply=payload=>{
+    if(!current()) return;
+    updateQuota(payload.quota);
+    processProps(payload.data,requested);
+    if(alternate && !(payload.data?.bookmakers||[]).some(b=>(b.markets||[]).some(m=>requested.includes(m.key)&&m.outcomes?.length))){
+      showStatus("No alternate quotes returned for this selection.");
+    }
+  };
+  const cached=propsCache[key];
+  if(cached && Date.now()-cached.time<120000){apply(cached.payload);return;}
+  if(propRequests.has(key)){await propRequests.get(key);return;}
   setLoading(true);
-
-  try{
-
-    const sport =
-      currentSport();
-
-    const payload =
-      await api(
-        `/api/v1/events/${encodeURIComponent(eventId)}/props` +
-        `?sport=${encodeURIComponent(sport)}` +
-        `&markets=${encodeURIComponent(propMarkets().join(","))}` +
-        `&regions=us`
-      );
-
-    propsCache[eventId] =
-      payload;
-
-    updateQuota(
-      payload.quota
-    );
-
-    processProps(
-      payload.data
-    );
-
-  }
-  catch(error){
-
-    console.error(
-      "Props error:",
-      error
-    );
-
-    showStatus(
-      "Player props could not be loaded."
-    );
-
-  }
-  finally{
-
-    setLoading(false);
-
-  }
-
+  const pending=(async()=>{
+    try{
+      const payload=await api(
+        "/api/v1/events/"+encodeURIComponent(eventId)+"/props"+
+        "?sport="+encodeURIComponent(sport)+
+        "&markets="+encodeURIComponent(requested.join(","))+"&regions=us");
+      propsCache[key]={payload,time:Date.now()};
+      apply(payload);
+    }catch(error){
+      console.error("Props error:",error);
+      if(current()) showStatus("Player props could not be loaded.");
+    }finally{
+      propRequests.delete(key);
+      setLoading(false);
+    }
+  })();
+  propRequests.set(key,pending);
+  await pending;
 }
 
 
@@ -1944,9 +1937,9 @@ function processStandardOdds(event){
    PROP NORMALIZATION
 ========================================================= */
 
-function processProps(event){
+function processProps(event, requested=propMarkets()){
 
-  if(!event)
+  if(!event || event.id!==selectedEventId)
     return;
 
   const props = [];
@@ -1960,7 +1953,7 @@ function processProps(event){
             market => {
 
               if(
-                !propMarkets().includes(
+                !requested.includes(
                   market.key
                 )
               ){
@@ -2052,8 +2045,7 @@ function processProps(event){
   bets = [
     ...bets.filter(
       b =>
-        b.type !==
-        "Player Prop"
+        b.type !== "Player Prop" || (!requested.includes(b.marketKey) && b.id.startsWith(event.id+"|"))
     ),
     ...props
   ];
@@ -2672,7 +2664,7 @@ async function loadNflPlayerStats(){
     results.innerHTML='<div class="sub" style="margin-bottom:10px">'+escapeHtml(sourceNote)+'</div>'+
       '<div class="weather-box">'+summaries+'</div>'+
       '<div style="overflow-x:auto;margin-top:12px"><table style="width:100%;text-align:left"><thead><tr><th>Game</th><th>Opponent</th><th>Stat</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-      '<div class="sub" style="margin-top:10px">Historical results only — not a projected probability or verified betting edge.</div>'+projectionHtml+backtestHtml+matchupHtml;
+      '<div class="sub" style="margin-top:10px">Historical results only — not a projected probability or verified betting edge.</div>'+projectionHtml+backtestHtml+matchupHtml+researchDetails(data.distribution,data.usage);
   }catch(error){
     status.textContent="UNAVAILABLE";
     results.textContent="Player statistics could not be loaded. This may be a source or backend issue.";
@@ -2962,9 +2954,10 @@ function renderBets(){
 
 
 function propMarketLabel(key){
-  return ({
+  const label=({
     player_pass_yds:"Passing Yards",
     player_rush_yds:"Rushing Yards",
+    player_rush_attempts:"Rushing Attempts",
     player_reception_yds:"Receiving Yards",
     player_receptions:"Receptions",
     player_pass_tds:"Passing Touchdowns",
@@ -2972,7 +2965,8 @@ function propMarketLabel(key){
     player_reception_tds:"Receiving Touchdowns",
     player_points:"Points",player_rebounds:"Rebounds",player_assists:"Assists",
     player_threes:"Three-Pointers Made",player_points_rebounds_assists:"Points + Rebounds + Assists"
-  })[key] || null;
+  })[basePropMarket(key)] || null;
+  return label && key.endsWith("_alternate") ? label+" (alternate)" : label;
 }
 
 function propLegLabel(bet){
@@ -2985,25 +2979,36 @@ function propLegLabel(bet){
 function nbaMarketForProp(key){return ({
   player_points:"points",player_rebounds:"rebounds",player_assists:"assists",
   player_threes:"threes",player_points_rebounds_assists:"pra"
-})[key] || null;}
+})[basePropMarket(key)] || null;}
 function propResearchMarket(marketKey){
   const map={
     player_pass_yds:"passing_yards",
     player_rush_yds:"rushing_yards",
+    player_rush_attempts:"rushing_attempts",
     player_reception_yds:"receiving_yards",
     player_receptions:"receptions",
     player_pass_tds:"passing_tds",
     player_rush_tds:"rushing_tds",
     player_reception_tds:"receiving_tds"
   };
-  return map[marketKey] || null;
+  return map[basePropMarket(marketKey)] || null;
 }
 
 function researchSelectedProp(encodedId){
   const bet=bets.find(item=>item.id===decodeURIComponent(encodedId));
   if(!bet || bet.type!=="Player Prop") return;
-  const market=propResearchMarket(bet.marketKey);
   const name=(bet.playerName || bet.description || "").trim();
+  if(currentSport()==="basketball_nba"){
+    const market=nbaMarketForProp(bet.marketKey);
+    if(!market || !name || bet.point==null) return;
+    document.getElementById("nbaPlayerName").value=name;
+    document.getElementById("nbaPlayerMarket").value=market;
+    document.getElementById("nbaPlayerLine").value=String(bet.point);
+    document.getElementById("nbaPlayerSeason").value=String(nbaSeasonForEvent());
+    document.getElementById("nbaPlayerSection").scrollIntoView({behavior:"smooth",block:"start"});
+    return loadNBAPlayerStats();
+  }
+  const market=propResearchMarket(bet.marketKey);
   if(!market || !name || !Number.isFinite(Number(bet.point))) return;
   document.getElementById("playerStatsName").value=name;
   document.getElementById("playerStatsMarket").value=market;
@@ -3040,7 +3045,7 @@ function renderBetRow(bet){
         <div class="sub">
           ${escapeHtml(bet.type)}
         </div>
-        ${bet.type==="Player Prop" && propResearchMarket(bet.marketKey) &&
+        ${bet.type==="Player Prop" && (currentSport()==="basketball_nba"?nbaMarketForProp(bet.marketKey):propResearchMarket(bet.marketKey)) &&
            (bet.playerName || bet.description) && bet.point !== undefined && bet.point !== null
           ? '<button class="btn" onclick="event.stopPropagation();researchSelectedProp(\''+encodeURIComponent(bet.id)+'\')">Research Player</button>'
           : ""}
@@ -3271,93 +3276,106 @@ function buildParlay(legs){
 }
 
 
+function researchDetails(d,usage,matchup){
+  if(!d || d.status!=="exploratory") return "";
+  const pct=v=>Number.isFinite(v)?(v*100).toFixed(1)+"%":"—";
+  const p=d.percentiles||{}, t=d.threshold;
+  let html='<div class="sub"><b>Empirical distribution:</b> median '+escapeHtml(d.median)+
+    ' · P10 / P25 / P75 / P90: '+[p.p10,p.p25,p.p75,p.p90].map(escapeHtml).join(" / ")+' · n='+escapeHtml(d.sample_size)+'</div>';
+  if(t){
+    const rates=(label,r)=>'<div class="sub">'+label+' (n='+escapeHtml(r.sample_size)+'): over '+pct(r.over)+' / under '+pct(r.under)+' / push '+pct(r.push)+'</div>';
+    html+=rates("Season",t.season)+rates("Last 5",t.last_5)+rates("Last 10",t.last_10)+
+      '<div class="sub">Weighted threshold frequencies: over '+pct(t.weighted.over)+' / under '+pct(t.weighted.under)+' / push '+pct(t.weighted.push)+'</div>';
+  }
+  const fields=Object.entries(usage||{});
+  if(fields.length) html+='<div class="sub"><b>Usage (season / last 5):</b> '+fields.map(([k,v])=>escapeHtml(k)+" "+escapeHtml(v.average)+" / "+escapeHtml(v.last_5_average??"—")+" (n="+escapeHtml(v.sample_size)+")").join(" · ")+'</div>';
+  if(matchup?.status==="descriptive") html+='<div class="sub"><b>Opponent context:</b> '+escapeHtml(matchup.opponent)+' allowed '+escapeHtml(matchup.allowed_ratio)+'× league average (descriptive; n='+escapeHtml(matchup.sample_games??matchup.sample_weeks)+')</div>';
+  else if(matchup) html+='<div class="sub">Opponent context unavailable: '+escapeHtml(matchup.status)+'</div>';
+  return html;
+}
+
+function balancedPropCandidates(all,marketFor){
+  // Avoid spending the 40-quote research budget on one player's alt ladder.
+  const unique=new Map(), buckets=new Map();
+  for(const b of all){
+    const market=marketFor(b.marketKey);
+    if(b.type!=="Player Prop"||!market||!b.description||b.point==null||
+       !Number.isFinite(Number(b.point))||!["Over","Under"].includes(b.rawName)) continue;
+    const identity=b.description.toLowerCase();
+    const key=[identity,market,b.rawName,b.point].join("|");
+    if(!unique.has(key)||Number(b.odds)>Number(unique.get(key).odds)) unique.set(key,b);
+  }
+  for(const b of unique.values()){
+    const key=b.description.toLowerCase();
+    if(!buckets.has(key)) buckets.set(key,[]);
+    buckets.get(key).push(b);
+  }
+  // Interleave alternate and standard quotes within each player's bucket.
+  for(const [key,items] of buckets){
+    const alt=items.filter(b=>b.marketKey.endsWith("_alternate"));
+    const standard=items.filter(b=>!b.marketKey.endsWith("_alternate"));
+    const mixed=[];
+    while(alt.length||standard.length){if(standard.length)mixed.push(standard.shift());if(alt.length)mixed.push(alt.shift());}
+    buckets.set(key,mixed);
+  }
+  const chosen=[];
+  while(chosen.length<40 && [...buckets.values()].some(a=>a.length)){
+    for(const items of buckets.values()){if(items.length && chosen.length<40) chosen.push(items.shift());}
+  }
+  return chosen;
+}
+
 async function researchParlays(){
   const button=document.getElementById("researchParlayButton");
   const output=document.getElementById("researchParlayResults");
-  const event=currentEvent();
-  if(currentSport()==="basketball_nba") return researchNBAParlays();
-  if(!event || currentSport()!=="americanfootball_nfl"){
-    output.textContent="Select an NFL or NBA game and load player props first.";
-    return;
-  }
-  const year=new Date(event.commence_time).getUTCFullYear();
-  const season=new Date(event.commence_time).getUTCMonth()<2?year-1:year;
-  const all=visibleBets().filter(b=>b.type==="Player Prop" &&
-    propResearchMarket(b.marketKey) && b.description &&
-    Number.isFinite(Number(b.point)) &&
-    ["Over","Under"].includes(b.rawName));
-  // Research one quote per player, side, and market; avoid duplicate bookmakers.
-  const unique=new Map();
-  for(const b of all){
-    const key=[b.description.toLowerCase(),b.marketKey,b.rawName,b.point].join("|");
-    if(!unique.has(key)) unique.set(key,b);
-  }
-  const candidates=[...unique.values()].slice(0,40);
-  if(!candidates.length){
-    output.textContent="No supported player props loaded. Load player prop markets to generate research-ranked suggestions.";
-    return;
-  }
+  const event=currentEvent(), sport=currentSport();
+  if(!event){output.textContent="Select a game and load player props first.";return;}
+  const nba=sport==="basketball_nba", league=nba?"nba":"nfl";
+  const date=new Date(event.commence_time);
+  const season=nba?nbaSeasonForEvent():date.getUTCFullYear()-(date.getUTCMonth()<2?1:0);
+  const marketFor=nba?nbaMarketForProp:propResearchMarket;
+  const book=selectedBook();
+  const candidates=balancedPropCandidates(visibleBets(),marketFor);
+  if(!candidates.length){output.textContent="No supported player props loaded.";return;}
+  const stillCurrent=()=>currentEvent()?.id===event.id && currentSport()===sport && selectedBook()===book;
   button.disabled=true;
-  output.textContent="Evaluating "+candidates.length+" player prop candidates using historical NFL statistics...";
+  output.textContent="Researching "+candidates.length+" distinct quotes using cached historical game logs...";
   try{
-    const payload=await fetch(API_BASE+"/api/v1/nfl/parlay-research",{
-      method:"POST",
-      headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({season,candidates:candidates.map(b=>({
-        id:b.id,player:b.description,market:propResearchMarket(b.marketKey),
-        line:Number(b.point),side:b.rawName
+    const response=await fetch(API_BASE+"/api/v1/"+league+"/parlay-research",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({season,home_team:event.home_team,away_team:event.away_team,candidates:candidates.map(b=>({
+        id:b.id,player:b.description,market:marketFor(b.marketKey),line:Number(b.point),side:b.rawName
       }))})
     });
-    if(!payload.ok) throw new Error("Research API returned "+payload.status);
-    const response=await payload.json();
-    const evidence=new Map((response.results||[]).map(r=>[r.id,r]));
-    const ranked=candidates.filter(b=>evidence.get(b.id)?.status==="researched")
-      .map(b=>({bet:b,research:evidence.get(b.id)}))
-      .filter(x=>x.research.score>0)
-      .sort((a,b)=>b.research.score-a.research.score);
-    if(ranked.length<2){
-      output.textContent="Insufficient positive directional evidence for two independent-player legs. No suggested parlay generated; try another game or market.";
-      return;
-    }
-    // Qualification is based on observed evidence, not a forced number of legs.
-    // Conservative uses the strongest evidence; broader tiers may include weaker
-    // positive signals, but are not labeled as low-risk probabilities.
-    const profiles=[
-      {name:"Strongest evidence",threshold:15},
-      {name:"Moderate evidence",threshold:8},
-      {name:"Exploratory evidence",threshold:0}
-    ];
+    if(!response.ok) throw new Error("Research API returned "+response.status);
+    const data=await response.json();
+    if(!stillCurrent())return;
+    const evidence=new Map((data.results||[]).map(r=>[r.id,r]));
+    const quotes=new Map(candidates.map(b=>[b.id,b]));
+    const profiles=data.profiles||[];
     const cards=profiles.map(profile=>{
-      const picked=[],players=new Set();
-      for(const entry of ranked){
-        if(entry.research.score<profile.threshold) continue;
-        const player=entry.bet.description.toLowerCase();
-        if(players.has(player)) continue;
-        picked.push(entry);players.add(player);
-      }
-      if(!picked.length) return "";
-      const averageScore=picked.reduce((sum,x)=>sum+x.research.score,0)/picked.length;
-      return '<div class="card parlay"><div class="eyebrow">'+escapeHtml(profile.name)+
-        ' / '+picked.length+' qualifying legs</div>'+
-        '<h3>RESEARCH-RANKED CANDIDATES</h3><div class="legs">'+picked.map(x=>
-          '<div class="leg"><span>'+escapeHtml(propLegLabel(x.bet))+
-          ' ('+escapeHtml(x.bet.book)+', '+fmtOdds(x.bet.odds)+')'+
-          '<div class="sub">Projection: '+escapeHtml(x.research.projected_stat)+
-          ' · Historical hit rate: '+Math.round(x.research.historical_hit_rate*100)+
-          '% · Walk-forward MAE: '+escapeHtml(x.research.walk_forward_mae)+
-          ' · Evidence score: '+escapeHtml(x.research.score)+'</div></span></div>'
-        ).join("")+'</div><div class="sub">Average evidence score: '+averageScore.toFixed(1)+
-        '. This is a list of qualifying candidates, NOT an assurance that the combined ticket is low-risk. No joint win probability or validated edge; review correlation, injuries, and current lines.</div></div>';
+      const selected=profile.ids.map(id=>({bet:quotes.get(id),research:evidence.get(id)})).filter(x=>x.bet&&x.research);
+      if(selected.length<2)return "";
+      const pairs=(profile.pairs||[]).filter(p=>p.status==="estimated").map(p=>
+        '<div class="sub">'+escapeHtml(propLegLabel(quotes.get(p.a)))+' × '+escapeHtml(propLegLabel(quotes.get(p.b)))+
+        ': historical hit correlation '+escapeHtml(p.shrunk_phi)+' (shrunk; '+escapeHtml(p.shared_games)+' shared games)</div>').join("");
+      return '<div class="card parlay"><div class="eyebrow">'+escapeHtml(profile.name)+' · '+selected.length+' legs</div>'+
+        '<h3>CORRELATION-SCREENED RESEARCH</h3><div class="legs">'+selected.map(x=>
+          '<div class="leg"><span>'+escapeHtml(propLegLabel(x.bet))+' ('+escapeHtml(x.bet.book)+', '+fmtOdds(x.bet.odds)+')'+
+          '<div class="sub">Projection: '+escapeHtml(x.research.projected_stat)+' · Directional score: '+escapeHtml(x.research.score)+
+          ' · Walk-forward MAE: '+escapeHtml(x.research.walk_forward_mae)+'</div>'+
+          researchDetails(x.research.distribution,x.research.usage,x.research.matchup)+'</span></div>').join("")+
+        '</div><div class="sub">Estimated pairs: '+escapeHtml(profile.estimated_pairs)+' · Unknown pairs: '+escapeHtml(profile.unknown_pairs)+
+        ' · Negative conflicts excluded: '+escapeHtml(profile.negative_conflicts_excluded)+
+        '. Unknown does not mean independent.</div>'+pairs+
+        '<p class="sub">Exploratory evidence, not a calibrated joint probability, confirmed sportsbook combination, or payout quote. Verify current lines and injuries.</p></div>';
     }).filter(Boolean);
-    output.innerHTML=cards.length?cards.join("")+
-      '<div class="sub">Ranked '+ranked.length+' positive-evidence candidates from '+candidates.length+
-      ' researched quotes. The same strongest legs can appear in multiple evidence tiers. A longer ticket is usually harder to win, even when each leg qualifies.</div>'
-      :"No candidates met the evidence thresholds. No parlay suggested.";
-  }catch(error){
-    output.textContent="Unable to complete parlay research: "+error.message;
-  }finally{
-    button.disabled=false;
-  }
+    const freshness=data.freshness||data.metadata||{};
+    const note=freshness.stale?"Historical data is stale. ":"";
+    output.innerHTML='<p class="sub">'+note+'Researched '+candidates.length+' quotes (maximum 40; not every alternate line). No additional Odds API calls.</p>'+
+      (cards.length?cards.join(""):'<p class="sub">Fewer than two compatible positive-evidence players qualified, or the backend has not yet been upgraded.</p>');
+  }catch(error){if(stillCurrent())output.textContent="Unable to complete research: "+error.message;}
+  finally{button.disabled=false;}
 }
 
 function renderParlays(){ /* Market baseline suggestions intentionally removed. */ }
@@ -3832,6 +3850,7 @@ function equalize(){
 
 function renderAll(){
 
+  renderAlternateMarkets();
   renderFilters();
 
   renderBets();
@@ -3868,6 +3887,7 @@ document.getElementById(
     currentResearch = null;
 
     syncBasketballSections();
+    renderAlternateMarkets();
     await loadEvents();
 
   }
@@ -3912,6 +3932,7 @@ document.getElementById(
 
     currentResearch = null;
 
+    document.getElementById("researchParlayResults").textContent="Load props for this game, then build research-ranked parlays.";
     renderAll();
 
     await loadOdds(
@@ -4083,6 +4104,8 @@ async function loadNBAPlayerStats(){
     output.textContent="Enter a player name and a valid season end year.";return;
   }
   const params=new URLSearchParams({player:name,season:String(season),market});
+  const opponent=document.getElementById("nbaPlayerOpponent").value.trim().toUpperCase();
+  if(opponent) params.set("opponent",opponent);
   if(lineText!==""){
     const line=Number(lineText);
     if(!Number.isFinite(line)||line<0){output.textContent="Enter a valid prop line.";return;}
@@ -4111,7 +4134,7 @@ async function loadNBAPlayerStats(){
       item("Minutes-adjusted stat",d.minutes_model.projected_stat)+item("Minutes-model MAE",d.minutes_model.walk_forward_mae)+
       item("Baseline comparison MAE",d.minutes_model.baseline_walk_forward_mae)+
       "</div><p class='sub'>"+escapeHtml(d.minutes_model.methodology)+"</p>"):"<p class='sub'>Minutes model requires at least five games with recorded minutes.</p>")+
-      "<p class='sub'>"+escapeHtml(d.methodology)+"</p>";
+      "<p class='sub'>"+escapeHtml(d.methodology)+"</p>"+researchDetails(d.distribution,d.usage,response.matchup);
     status.textContent="HISTORICAL DATA";
   }catch(error){
     status.textContent="UNAVAILABLE";
@@ -4120,79 +4143,7 @@ async function loadNBAPlayerStats(){
 }
 
 
-async function researchNBAParlays(){
-  const button=document.getElementById("researchParlayButton");
-  const output=document.getElementById("researchParlayResults");
-  const event=currentEvent();
-  if(!event){output.textContent="Select an NBA game first.";return;}
-  const season=nbaSeasonForEvent();
-  const unique=new Map();
-  for(const bet of visibleBets()){
-    const market=nbaMarketForProp(bet.marketKey);
-    if(bet.type!=="Player Prop"||!market||!bet.description||
-       !["Over","Under"].includes(bet.rawName)||!Number.isFinite(Number(bet.point))) continue;
-    const key=[bet.description.toLowerCase(),market,bet.rawName,bet.point].join("|");
-    if(!unique.has(key)) unique.set(key,bet);
-  }
-  // Limit research to 40 quotes; avoid repeated API calls to Odds API.
-  const candidates=[...unique.values()].slice(0,40);
-  if(!candidates.length){
-    output.textContent="No NBA player props loaded. Click Load Player Props in the markets table first.";
-    return;
-  }
-  button.disabled=true;
-  output.textContent="Researching "+candidates.length+" NBA player prop quotes using historical game logs...";
-  try{
-    const response=await fetch(API_BASE+"/api/v1/nba/parlay-research",{
-      method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({season,candidates:candidates.map(b=>({
-        id:b.id,player:b.description,market:nbaMarketForProp(b.marketKey),
-        line:Number(b.point),side:b.rawName
-      }))})
-    });
-    if(!response.ok) throw new Error("NBA research API returned "+response.status);
-    const data=await response.json();
-    const evidence=new Map((data.results||[]).map(r=>[r.id,r]));
-    const ranked=candidates.map(b=>({bet:b,research:evidence.get(b.id)}))
-      .filter(x=>x.research?.status==="researched" && x.research.score>0)
-      .sort((a,b)=>b.research.score-a.research.score);
-    if(!ranked.length){
-      output.textContent="No NBA candidates qualified on historical directional evidence. No parlay suggested.";
-      return;
-    }
-    const profiles=[
-      {name:"Strongest historical signals",threshold:15},
-      {name:"Moderate historical signals",threshold:8},
-      {name:"Exploratory historical signals",threshold:0}
-    ];
-    const cards=profiles.map(profile=>{
-      const selected=[],players=new Set();
-      for(const entry of ranked){
-        if(entry.research.score<profile.threshold) continue;
-        const key=entry.bet.description.toLowerCase();
-        if(players.has(key)) continue;
-        selected.push(entry);players.add(key);
-      }
-      if(selected.length<2) return "";
-      return '<div class="card parlay"><div class="eyebrow">'+escapeHtml(profile.name)+
-        ' · '+selected.length+' different players</div><h3>NBA HISTORICAL RESEARCH</h3><div class="legs">'+
-        selected.map(x=>'<div class="leg"><span>'+escapeHtml(propLegLabel(x.bet))+
-          ' ('+escapeHtml(x.bet.book)+', '+fmtOdds(x.bet.odds)+')'+
-          '<div class="sub">Projection: '+escapeHtml(x.research.projected_stat)+
-          ' · Historical hit: '+(x.research.historical_hit_rate*100).toFixed(0)+
-          '% · Walk-forward MAE: '+escapeHtml(x.research.walk_forward_mae)+
-          ' · Model: '+escapeHtml(x.research.model)+
-          ' · Directional score: '+escapeHtml(x.research.score)+
-          '</div></span></div>').join("")+
-        '</div><p class="sub">Unvalidated historical evidence, not an estimated joint probability or a sportsbook parlay quote. Injuries, starting lineups, opponent defense and correlation are NOT modeled. Verify player availability before betting.</p></div>';
-    }).filter(Boolean);
-    output.innerHTML=cards.length?cards.join("")+
-      '<p class="sub">Candidates may repeat across evidence tiers. No NBA injury/lineup adjustments or calibrated edge are available.</p>'
-      :'<p class="sub">Positive individual signals found, but fewer than two distinct players qualify for a suggested parlay.</p>';
-  }catch(error){
-    output.textContent="Unable to complete NBA parlay research: "+error.message;
-  }finally{button.disabled=false;}
-}
+async function researchNBAParlays(){return researchParlays();}
 
 </script>
 

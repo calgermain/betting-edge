@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from pydantic import BaseModel, Field
 from .nba_stats import MARKETS, player_research
+from .distribution_research import event_opponent, nba_matchup, game_hits, construct_profiles
 
 
 class NBACandidate(BaseModel):
@@ -17,11 +18,15 @@ class NBACandidate(BaseModel):
 
 class NBAResearchRequest(BaseModel):
     season: int = Field(ge=2003, le=2100)
+    home_team: str | None = Field(default=None, max_length=100)
+    away_team: str | None = Field(default=None, max_length=100)
     candidates: list[NBACandidate] = Field(min_length=1, max_length=40)
 
 
 def rank_nba_candidates(rows: list[dict], request: NBAResearchRequest) -> dict:
     results = []
+    histories = {}
+    matchups = {}
     for c in request.candidates:
         item = {"id": c.id, "player": c.player, "market": c.market,
                 "line": c.line, "side": c.side, "status": "unavailable",
@@ -31,7 +36,7 @@ def rank_nba_candidates(rows: list[dict], request: NBAResearchRequest) -> dict:
             results.append(item)
             continue
         try:
-            research = player_research(rows, c.player, request.season, c.market, c.line)
+            research = player_research(rows, c.player, request.season, c.market, c.line, include_full_history=True)
             if research["status"] != "ok":
                 item["reason"] = research["status"]
             elif research["sample_size"] < 8:
@@ -50,7 +55,14 @@ def rank_nba_candidates(rows: list[dict], request: NBAResearchRequest) -> dict:
                 else:
                     directional = (projection - c.line) * (1 if c.side == "Over" else -1)
                     score = round(max(-3, min(3, directional / max(mae, 1))) * 10, 2)
-                    item.update(status="researched", score=score, projected_stat=projection,
+                    games = research["full_history"]
+                    opponent = c.opponent or event_opponent(games[0].get("team"), request.home_team, request.away_team, "nba")
+                    key = (c.market, opponent)
+                    if key not in matchups:
+                        matchups[key] = nba_matchup(rows, c.market, opponent)
+                    histories[c.id] = (research["player_id"], game_hits(games, c.line, c.side, "nba"))
+                    item.update(distribution=research["distribution"], usage=research["usage"],
+                                matchup=matchups[key], status="researched", score=score, projected_stat=projection,
                                 walk_forward_mae=mae, model="minutes_aware" if use_rate else "weighted_baseline",
                                 sample_size=research["sample_size"],
                                 historical_hit_rate=(research["historical_over_rate"] if c.side == "Over"
@@ -60,6 +72,6 @@ def rank_nba_candidates(rows: list[dict], request: NBAResearchRequest) -> dict:
         except (ValueError, TypeError) as exc:
             item["reason"] = str(exc)
         results.append(item)
-    return {"season": request.season, "results": results, "validated_probability": False,
+    return {"season": request.season, "results": results, "profiles": construct_profiles(results, histories), "validated_probability": False,
             "methodology": "Directional gap divided by walk-forward MAE; compares historical models. "
-                           "No calibrated probabilities, injury/lineup/opponent adjustment or parlay correlation."}
+                           "No calibrated probabilities, injury/lineup/opponent adjustment or calibrated joint probabilities. Shared-game dependence screening is exploratory."}

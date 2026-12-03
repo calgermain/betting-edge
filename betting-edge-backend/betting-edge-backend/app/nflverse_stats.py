@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from statistics import mean, median
 
 import httpx
+from .distribution_research import distribution, usage_fields, usage_summary
 
 SOURCE = "https://github.com/nflverse/nflverse-data/releases/download/stats_player/stats_player_week_{season}.csv"
 MARKETS = {
@@ -23,6 +24,7 @@ MARKETS = {
     "rushing_yards": "rushing_yards",
     "receiving_yards": "receiving_yards",
     "receptions": "receptions",
+    "rushing_attempts": "carries",
     "passing_tds": "passing_tds",
     "rushing_tds": "rushing_tds",
     "receiving_tds": "receiving_tds",
@@ -120,7 +122,7 @@ def analyze_weekly(rows: list[dict], player: str, market: str, line: float,
                 continue
             games.append({"week": week, "opponent": row.get("opponent_team"),
                           "team": row.get("team") or row.get("recent_team"),
-                          "value": value})
+                          "value": value, "usage": usage_fields(row, ("attempts", "carries", "targets", "receptions", "target_share", "air_yards_share", "wopr"))})
         except (KeyError, TypeError, ValueError):
             continue
     # A missing game is not a zero-yard performance. Never impute weeks.
@@ -135,6 +137,7 @@ def analyze_weekly(rows: list[dict], player: str, market: str, line: float,
         "status": "ok", "player": player, "player_id": next(iter(ids)),
         "market": market, "line": line, "season": season,
         "sample_size": len(values), "games": games,
+        "distribution": distribution(games, line), "usage": usage_summary(games),
         "latest_week": games[0]["week"],
         "average": round(mean(values), 2), "median": round(median(values), 2),
         "last_5_average": round(mean(recent), 2),

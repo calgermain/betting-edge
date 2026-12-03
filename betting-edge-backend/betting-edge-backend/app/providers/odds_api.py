@@ -1,4 +1,6 @@
 import httpx
+import asyncio
+import time
 
 
 class OddsApiError(RuntimeError):
@@ -9,6 +11,8 @@ class OddsApiProvider:
     def __init__(self, api_key, base_url):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
+        self._props_cache = {}
+        self._props_lock = asyncio.Lock()
 
     async def _get(self, path, params=None):
         query = dict(params or {})
@@ -97,12 +101,24 @@ class OddsApiProvider:
         if bookmakers:
             params["bookmakers"] = bookmakers
 
-        data, headers = await self._get(
-            f"/sports/{sport}/events/{event_id}/odds",
-            params,
-        )
-
-        return data, self._quota(headers)
+        # Cache identical event/market/region/book requests for two minutes.
+        # Canonicalize comma lists to avoid charging twice for order changes.
+        for field in ("markets", "regions", "bookmakers"):
+            if field in params:
+                params[field] = ",".join(sorted(set(params[field].split(","))))
+        key = (sport, event_id, tuple(sorted(params.items())))
+        async with self._props_lock:
+            now = time.monotonic()
+            self._props_cache = {k: v for k, v in self._props_cache.items() if now-v[0] < 120}
+            if key in self._props_cache:
+                _, data, quota = self._props_cache[key]
+                return data, {**quota, "last": "0", "cached": True}
+            data, headers = await self._get(f"/sports/{sport}/events/{event_id}/odds", params)
+            quota = self._quota(headers)
+            if len(self._props_cache) >= 128:
+                self._props_cache.pop(next(iter(self._props_cache)))
+            self._props_cache[key] = (time.monotonic(), data, quota)
+            return data, quota
 
     async def event_markets(
         self,
