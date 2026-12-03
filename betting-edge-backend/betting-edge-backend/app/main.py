@@ -18,6 +18,7 @@ from .nfl_matchups import defensive_context
 from .parlay_research import ResearchRequest, research_candidates
 from .nba_stats import season_rows as nba_season_rows, player_research as nba_player_research, NBAStatsUnavailable, MARKETS as NBA_MARKETS
 from .nba_parlay_research import NBAResearchRequest, rank_nba_candidates
+from .distribution_research import nba_matchup
 from pydantic import BaseModel, Field
 
 
@@ -486,13 +487,15 @@ async def nba_player_stats(
     line: float | None = Query(default=None, ge=0),
     player_id: int | None = None,
     projected_minutes: float | None = Query(default=None, gt=0, le=48),
+    opponent: str | None = Query(default=None, max_length=5),
 ):
     if market not in NBA_MARKETS:
         raise HTTPException(status_code=422, detail="Unsupported NBA market")
     try:
         rows, metadata = await nba_season_rows(season)
         return {"source": "hoopR NBA Stats player game logs", "metadata": metadata,
-                "data": nba_player_research(rows, player, season, market, line, player_id, projected_minutes)}
+                "data": nba_player_research(rows, player, season, market, line, player_id, projected_minutes),
+                "matchup": nba_matchup(rows, market, opponent)}
     except NBAStatsUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

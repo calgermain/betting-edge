@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from statistics import mean
 
 import httpx
+from .distribution_research import distribution, usage_fields, usage_summary
 
 SOURCE = ("https://github.com/sportsdataverse/sportsdataverse-data/releases/"
           "download/nba_stats_player_game_logs/player_game_logs_{season}.parquet")
@@ -43,7 +44,7 @@ def _parse_parquet(raw: bytes) -> list[dict]:
                 "pts", "reb", "ast", "fg3m", "min"}
     if not required.issubset(table.column_names):
         raise NBAStatsUnavailable("Unexpected hoopR player-game-log schema")
-    return table.select(sorted(required | ({"team_abbreviation"} & set(table.column_names)))).to_pylist()
+    return table.select(sorted(required | ({"team_abbreviation", "fga", "fta", "fg3a", "tov", "oreb", "dreb", "usg_pct"} & set(table.column_names)))).to_pylist()
 
 
 async def season_rows(season: int) -> tuple[list[dict], dict]:
@@ -82,7 +83,8 @@ def _meta(entry: tuple, stale: bool) -> dict:
 
 def player_research(rows: list[dict], player: str, season: int, market: str,
                     line: float | None = None, player_id: int | None = None,
-                    projected_minutes: float | None = None) -> dict:
+                    projected_minutes: float | None = None, *,
+                    include_full_history: bool = False) -> dict:
     if market not in MARKETS:
         raise ValueError("Unsupported NBA market")
     if line is not None and (not math.isfinite(line) or line < 0):
@@ -107,7 +109,8 @@ def player_research(rows: list[dict], player: str, season: int, market: str,
                 continue
             games.append({"date": row["game_date"], "game_id": row["game_id"],
                           "team": row.get("team_abbreviation"), "value": value,
-                          "minutes": minutes})
+                          "minutes": minutes,
+                          "usage": usage_fields(row, ("min", "fga", "fta", "fg3a", "tov", "oreb", "dreb", "usg_pct"))})
         except (KeyError, ValueError, TypeError):
             continue
     games.sort(key=lambda g: (str(g["date"]), str(g["game_id"])), reverse=True)
@@ -174,6 +177,7 @@ def player_research(rows: list[dict], player: str, season: int, market: str,
         "average_minutes": round(mean(g["minutes"] for g in games), 2),
         "last_5_minutes": round(mean(g["minutes"] for g in games[:5]), 2),
         "games": games[:15], "minutes_model": rate_model, "validated_probability": False,
+        "distribution": distribution(games, line), "usage": usage_summary(games),
         "injury_adjusted": False, "lineup_adjusted": False,
         "methodology": "60% last-five + 40% season mean; walk-forward MAE uses prior games only. "
                        "No injury, minutes forecast, matchup, or sportsbook calibration.",
@@ -184,4 +188,6 @@ def player_research(rows: list[dict], player: str, season: int, market: str,
         result["line"] = line
         result["historical_over_rate"] = round(sum(v > line for v in values) / len(values), 4)
         result["historical_under_rate"] = round(sum(v < line for v in values) / len(values), 4)
+    if include_full_history:
+        result["full_history"] = games
     return result

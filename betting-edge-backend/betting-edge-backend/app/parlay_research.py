@@ -6,6 +6,7 @@ from .nflverse_stats import analyze_weekly, MARKETS
 from .nfl_projection import baseline
 from .nfl_backtest import evaluate
 from .nfl_matchups import defensive_context
+from .distribution_research import event_opponent, game_hits, construct_profiles
 
 
 class Candidate(BaseModel):
@@ -19,12 +20,15 @@ class Candidate(BaseModel):
 
 class ResearchRequest(BaseModel):
     season: int = Field(ge=1999, le=2100)
+    home_team: str | None = Field(default=None, max_length=100)
+    away_team: str | None = Field(default=None, max_length=100)
     candidates: list[Candidate] = Field(min_length=1, max_length=40)
 
 
 def research_candidates(rows: list[dict], request: ResearchRequest) -> dict:
     """Rank *evidence quality*, not estimated hit probabilities or betting edge."""
     results = []
+    histories = {}
     player_positions = {}
     for row in rows:
         if str(row.get("season")) == str(request.season) and row.get("player_id") and row.get("position"):
@@ -56,11 +60,12 @@ def research_candidates(rows: list[dict], request: ResearchRequest) -> dict:
         # Negative scores indicate the baseline contradicts the chosen side.
         score = round(max(-3, min(3, normalized)) * 10, 2)
         matchup = None
-        if candidate.opponent:
+        opponent = candidate.opponent or event_opponent(data["games"][0].get("team"), request.home_team, request.away_team, "nfl")
+        if opponent:
             position = player_positions.get(data["player_id"])
             if position:
                 matchup = defensive_context(rows, request.season, candidate.market,
-                                            candidate.opponent, position)
+                                            opponent, position)
         result.update({
             "status": "researched", "score": score,
             "sample_size": data["sample_size"],
@@ -70,9 +75,11 @@ def research_candidates(rows: list[dict], request: ResearchRequest) -> dict:
                 (data["over_count"] if candidate.side == "Over" else data["under_count"]) /
                 data["sample_size"], 3),
             "walk_forward_mae": error,
-            "matchup": matchup,
+            "matchup": matchup, "distribution": data["distribution"], "usage": data["usage"],
+            "player": candidate.player, "market": candidate.market,
             "reason": "Directional projection gap scaled by historical walk-forward MAE; uncalibrated",
         })
+        histories[candidate.id] = (data["player_id"], game_hits(data["games"], candidate.line, candidate.side, "nfl"))
         results.append(result)
-    return {"source": "nflverse", "season": request.season, "results": results,
-            "limitations": "Research scores rank historical directional evidence only. Not probabilities, fair odds, guaranteed picks, or a correlation-adjusted parlay model."}
+    return {"source": "nflverse", "season": request.season, "results": results, "profiles": construct_profiles(results, histories),
+            "limitations": "Research scores rank historical directional evidence only. Not probabilities, fair odds, guaranteed picks, or a joint parlay probability. Shared-game dependence is exploratory and unknown when samples are insufficient."}
