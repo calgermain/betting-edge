@@ -33,3 +33,27 @@ Serve the repository folder with any static file server, or open `index.html` in
 4. Only display a betting edge after validating independent probabilities; obtain actual sportsbook quotes for parlays.
 
 Keep API keys and other secrets on the backend, never in GitHub Pages JavaScript.
+
+
+### Alternate markets and distribution research
+
+Use **Load alternate props** to request a single alternate stat (or all supported
+alternate stats) for the selected NFL/NBA game. Standard quotes are preserved.
+The existing event-odds endpoint accepts the documented `_alternate` keys.
+The server caches identical prop requests for 120 seconds (process-local, bounded);
+each returned market can consume credits. Research uses the cached nflverse and
+hoopR season files, not paid historical odds.
+
+Distribution research uses a discrete empirical distribution: 60% weight on the
+latest five observations and 40% on the full season. It reports P10/P25/median/P75/P90,
+observed over/under/push rates for the season and last 5/10, and weighted threshold
+frequencies. These are not calibrated next-game probabilities. Missing usage
+fields remain absent. Usage context and opponent allowances are descriptive only.
+
+Parlay research processes up to 40 distinct candidate thresholds per request.
+It keeps one leg per resolved player and screens pairwise shared-game hit correlation
+when at least six non-push observations exist; correlations are shrunk toward zero,
+and materially negative pairs are skipped. Missing/constant samples are unknown,
+not independent. No combined win probability, sportsbook availability or payout
+quote is produced. Injury/lineup adjustment, calibrated forecasts, point-in-time
+historical replay and live bookmaker testing are outside this implementation.
